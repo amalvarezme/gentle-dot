@@ -99,6 +99,88 @@ describe("profile file format", () => {
 });
 
 describe("profile store", () => {
+	it("preserves Gentle Shell 5.2 Controlled Engineering workflow metadata", () => {
+		const payload = {
+			kind: "gentle-pi.agent_model_profiles",
+			version: 1,
+			profiles: { flagged: {}, delegated: {}, off: {}, bogus: {} },
+			workflow: {
+				flagged: { orchestratorMode: "organic", controlledEngineering: true },
+				delegated: { orchestratorMode: "full-delegation", controlledEngineering: true },
+				off: { orchestratorMode: "organic", controlledEngineering: false },
+				bogus: { orchestratorMode: "full-delegation", controlledEngineering: "yes" },
+			},
+		};
+		const file = parseProfilesFile(JSON.stringify(payload));
+		expect(file?.workflow).toEqual({
+			flagged: { orchestratorMode: "organic", controlledEngineering: true },
+			delegated: { orchestratorMode: "full-delegation", controlledEngineering: true },
+			bogus: { orchestratorMode: "full-delegation" },
+		});
+		expect(serializeProfilesFile(file ?? { profiles: {} })).toBe(
+			`${JSON.stringify(
+				{
+					...payload,
+					workflow: {
+						flagged: { orchestratorMode: "organic", controlledEngineering: true },
+						delegated: { orchestratorMode: "full-delegation", controlledEngineering: true },
+						bogus: { orchestratorMode: "full-delegation" },
+					},
+				},
+				null,
+				2,
+			)}\n`,
+		);
+	});
+
+	it("keeps Gentle Shell 5.2 Controlled Engineering metadata through routing mutations", async () => {
+		const { store, write, json, profilesPath } = setup();
+		write(profilesPath, {
+			kind: "gentle-pi.agent_model_profiles",
+			version: 1,
+			profiles: { flagged: { worker: { thinking: "low" } }, other: {} },
+			active: "other",
+			workflow: {
+				flagged: { orchestratorMode: "organic", controlledEngineering: true },
+				other: { orchestratorMode: "full-delegation", controlledEngineering: true },
+			},
+		});
+		await store.save("flagged", { worker: { thinking: "high" } });
+		await store.duplicate("flagged", "copy");
+		await store.rename("flagged", "renamed");
+		expect(json(profilesPath).workflow).toEqual({
+			other: { orchestratorMode: "full-delegation", controlledEngineering: true },
+			copy: { orchestratorMode: "organic", controlledEngineering: true },
+			renamed: { orchestratorMode: "organic", controlledEngineering: true },
+		});
+		await store.remove("copy");
+		expect(json(profilesPath).workflow).toEqual({
+			other: { orchestratorMode: "full-delegation", controlledEngineering: true },
+			renamed: { orchestratorMode: "organic", controlledEngineering: true },
+		});
+	});
+
+	it("imports Gentle Shell 5.2 profiles with distinct Controlled Engineering settings", async () => {
+		const { store, write, json, shellHome, profilesPath } = setup();
+		const roles = { worker: { thinking: "low" as const } };
+		await store.save("same", roles);
+		const sourcePath = join(shellHome, "profiles.json");
+		write(sourcePath, {
+			kind: "gentle-pi.agent_model_profiles",
+			version: 1,
+			profiles: { same: roles },
+			workflow: { same: { orchestratorMode: "organic", controlledEngineering: true } },
+		});
+		expect(await store.import()).toEqual({
+			imported: [{ from: "same", to: "same-imported" }],
+			missingProviders: [],
+		});
+		expect(json(profilesPath).workflow).toEqual({
+			"same-imported": { orchestratorMode: "organic", controlledEngineering: true },
+		});
+		expect(await store.import()).toEqual({ imported: [], missingProviders: [] });
+	});
+
 	it("creates, updates, duplicates, renames, and deletes profiles", async () => {
 		const { store, json, profilesPath } = setup();
 		expect(store.list()).toEqual({ profiles: [] });
